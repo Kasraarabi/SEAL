@@ -11,16 +11,7 @@ import json
 import scipy
 import zlib
 import io
-
-RADIUS = 14
-RADIUS_CUTOFF = 3
-ANCHOR_X_OFFSET = 0     
-ANCHOR_Y_OFFSET = 0    
-USE_ROUNDER_RING = True
-
-HETER_WATERMARK_CHANNEL = [0]
-RING_WATERMARK_CHANNEL = [3] 
-WATERMARK_CHANNEL = sorted(HETER_WATERMARK_CHANNEL + RING_WATERMARK_CHANNEL)
+from tqdm import tqdm
 
 
 def read_json(filename: str) -> Mapping[str, Any]:
@@ -75,136 +66,6 @@ def measure_similarity(images, prompt, model, clip_preprocess, tokenizer, device
         return (image_features @ text_features.T).mean(-1)
 
 
-def get_p_value(reversed_latents_no_w, reversed_latents_w, watermarking_mask, gt_patch, args):
-    # assume it's Fourier space wm
-    reversed_latents_no_w_fft = torch.fft.fftshift(torch.fft.fft2(reversed_latents_no_w), dim=(-1, -2))[watermarking_mask].flatten()
-    reversed_latents_w_fft = torch.fft.fftshift(torch.fft.fft2(reversed_latents_w), dim=(-1, -2))[watermarking_mask].flatten()
-    target_patch = gt_patch[watermarking_mask].flatten()
-
-    target_patch = torch.concatenate([target_patch.real, target_patch.imag])
-    
-    # no_w
-    reversed_latents_no_w_fft = torch.concatenate([reversed_latents_no_w_fft.real, reversed_latents_no_w_fft.imag])
-    sigma_no_w = reversed_latents_no_w_fft.std()
-    lambda_no_w = (target_patch ** 2 / sigma_no_w ** 2).sum().item()
-    x_no_w = (((reversed_latents_no_w_fft - target_patch) / sigma_no_w) ** 2).sum().item()
-    p_no_w = scipy.stats.ncx2.cdf(x=x_no_w, df=len(target_patch), nc=lambda_no_w)
-
-    # w
-    reversed_latents_w_fft = torch.concatenate([reversed_latents_w_fft.real, reversed_latents_w_fft.imag])
-    sigma_w = reversed_latents_w_fft.std()
-    lambda_w = (target_patch ** 2 / sigma_w ** 2).sum().item()
-    x_w = (((reversed_latents_w_fft - target_patch) / sigma_w) ** 2).sum().item()
-    p_w = scipy.stats.ncx2.cdf(x=x_w, df=len(target_patch), nc=lambda_w)
-
-    return p_no_w, p_w
-
-
-def circle_mask(size = 64, r = RADIUS, x_offset = ANCHOR_X_OFFSET, y_offset = ANCHOR_Y_OFFSET, mode = 'full') -> np.ndarray:
-    '''
-    Returns a (size, size) bool type numpy array.
-    '''
-    x0 = y0 = size // 2
-    x0 += x_offset
-    y0 += y_offset - 1
-    y, x = np.ogrid[:size, :size]
-    y = y[::-1]
-
-    if mode == 'left':
-        return (((x - x0)**2 + (y - y0)**2)<= r**2) & ((x > x0) + ((x == x0) & (y > y0)))
-    if mode == 'right':
-        return (((x - x0)**2 + (y - y0)**2)<= r**2) & ((x < x0) + ((x == x0) & (y < y0)))
-    if mode == 'full':
-        return (((x - x0)**2 + (y - y0)**2)<= r**2) & (((x > x0) + ((x == x0) & (y > y0))) + ((x < x0) + ((x == x0) & (y < y0))))
-    raise NotImplementedError(f'Circle mask "{mode}" not implemented.')
-
-def ring_mask(size = 64, r_out = RADIUS, r_in = RADIUS_CUTOFF, x_offset = ANCHOR_X_OFFSET, y_offset = ANCHOR_Y_OFFSET, mode = 'full'):
-    outer_mask = circle_mask(size = size, r = r_out, x_offset = x_offset, y_offset = y_offset, mode = mode)
-    inner_mask = circle_mask(size = size, r = r_in, x_offset = x_offset, y_offset = y_offset, mode = mode)
-    return outer_mask & (~(inner_mask))
-
-class RounderRingMask:
-    def __init__(self, size = 64, r_out = RADIUS, x_offset = ANCHOR_X_OFFSET, y_offset = ANCHOR_Y_OFFSET, mode = 'full'):
-        assert size >= 3
-        self.size = size
-        self.r_out = r_out
-
-        num_rings = r_out
-        zero_bg_freq = torch.zeros(size, size)
-        center = size // 2
-        center_x, center_y = center + x_offset, center - y_offset
-
-        ring_vector = torch.tensor([(200 - i*4) * (-1)**i for i in range(num_rings)])
-        zero_bg_freq[center_x, center_y:center_y+num_rings] = ring_vector
-        zero_bg_freq = zero_bg_freq[None, None, ...]
-        self.ring_vector_np = ring_vector.numpy()
-
-        res = torch.zeros(360, size, size)
-        res[0] = zero_bg_freq
-        for angle in range(1, 360):
-            zero_bg_freq_rot = transforms.functional.rotate(zero_bg_freq, angle=angle)
-            res[angle] = zero_bg_freq_rot
-
-        res = res.numpy()
-        self.pure_bg = np.zeros((size, size))
-        for x in range(size):
-            for y in range(size):
-                values, count = np.unique(res[:, x, y],  return_counts=True)
-                if len(count) > 2:
-                    self.pure_bg[x, y] = values[count == max(count[values!=0])][0]
-                elif len(count) == 2:
-                    self.pure_bg[x, y] = values[values!=0][0]
-        
-    def get_ring_mask(self, r_out, r_in):
-        """
-            get mask from pure_bg
-            sector_idx == -1, no sectors, get the whole ring
-            sector_idx in [0, 1] for 2 effective sectors
-        """
-        assert r_out <= self.r_out
-        if r_in - 1 < 0:
-            right_end = 0  # None, to take the center
-        else:
-            right_end = r_in - 1
-        cand_list = self.ring_vector_np[r_out-1:right_end:-1]
-        mask = np.isin(self.pure_bg, cand_list)
-        
-        if self.size % 2:
-            mask = mask[:self.size-1, :self.size-1]  # [64, 64]
-
-        return mask
-
-if USE_ROUNDER_RING:
-    mask_obj = RounderRingMask(size=65, r_out=RADIUS, x_offset = ANCHOR_X_OFFSET, y_offset = ANCHOR_Y_OFFSET)
-    def ring_mask(size = 64, r_out = RADIUS, r_in = RADIUS_CUTOFF, x_offset = ANCHOR_X_OFFSET, y_offset = ANCHOR_Y_OFFSET, mode = 'full'):
-        assert size == 64
-        assert mode == 'full', f'not implemented mode {mode}'
-        return mask_obj.get_ring_mask(r_out=r_out, r_in=r_in)
-
-def generate_Fourier_watermark_latents(device, radius, radius_cutoff, watermark_region_mask, watermark_channel, original_latents = None, watermark_pattern = None):
-    
-    #set_random_seed(seed)
-
-    if original_latents is None:
-        #original_latents = torch.randn(*shape, device = device)
-        raise NotImplementedError('Original latents should be provided.')
-    
-    if watermark_pattern is None:
-        raise NotImplementedError('Fourier watermark pattern should be provided.')
-
-    # circular_mask = torch.tensor(ring_mask(size = original_latents.shape[-1], r_out = radius, r_in = radius_cutoff)).to(device)
-    watermarked_latents_fft = torch.fft.fftshift(torch.fft.fft2(original_latents), dim = (-1, -2))
-
-    # for channel in watermark_channel:
-    #     watermarked_latents_fft[:, channel] = watermarked_latents_fft[:, channel] * ~circular_mask + watermark_pattern[:, channel] * circular_mask
-    
-    assert len(watermark_channel) == len(watermark_region_mask)
-    for channel, channel_mask in zip(watermark_channel, watermark_region_mask):
-        watermarked_latents_fft[:, channel] = watermarked_latents_fft[:, channel] * ~channel_mask + watermark_pattern[:, channel] * channel_mask
-    
-    return torch.fft.ifft2(torch.fft.ifftshift(watermarked_latents_fft, dim = (-1, -2))).real
-
-
 def image_distortion(img1, img2, seed, 
                      r_degree = None, 
                      jpeg_ratio = None, 
@@ -255,170 +116,6 @@ def image_distortion(img1, img2, seed,
 
     return [img1, img2]
 
-def fft(input_tensor):
-    assert len(input_tensor.shape) == 4
-    return torch.fft.fftshift(torch.fft.fft2(input_tensor), dim = (-1, -2))
-
-def ifft(input_tensor):
-    assert len(input_tensor.shape) == 4
-    return torch.fft.ifft2(torch.fft.ifftshift(input_tensor, dim = (-1, -2)))
-
-def make_Fourier_ringid_pattern(
-        device,
-        key_value_combination, 
-        no_watermark_latents, 
-        radius,
-        radius_cutoff, 
-        ring_watermark_channel, 
-        heter_watermark_channel, 
-        heter_watermark_region_mask=None,
-        ring_width = 1, 
-        ):
-    if ring_width != 1:
-        raise NotImplementedError(f'Proposed watermark generation only implemented for ring width = 1.')
-
-    if len(key_value_combination) != (RADIUS - RADIUS_CUTOFF):
-        raise ValueError('Mismatch between #key values and #slots')
-    
-    shape = no_watermark_latents.shape
-    if len(shape) != 4:
-        raise ValueError(f'Invalid shape for initial latent: {shape}')
-    
-    latents_fft = fft(no_watermark_latents)
-    # watermarked_latents_fft = copy.deepcopy(latents_fft)
-    watermarked_latents_fft = torch.zeros_like(latents_fft)
-
-    radius_list = [this_radius for this_radius in range(radius, radius_cutoff, -1)]
-
-    # put ring
-    for radius_index in range(len(radius_list)):
-        this_r_out = radius_list[radius_index]
-        this_r_in = this_r_out - ring_width
-        mask = torch.tensor(ring_mask(size = shape[-1], r_out = this_r_out, r_in = this_r_in)).to(device).to(torch.float64)  # sector_idx default to -1
-        for batch_index in range(shape[0]):
-            for channel_index in range(len(ring_watermark_channel)):
-                watermarked_latents_fft[batch_index, ring_watermark_channel[channel_index]].real = (1 - mask) * watermarked_latents_fft[batch_index, ring_watermark_channel[channel_index]].real + mask * key_value_combination[radius_index][channel_index]
-                watermarked_latents_fft[batch_index, ring_watermark_channel[channel_index]].imag = (1 - mask) * watermarked_latents_fft[batch_index, ring_watermark_channel[channel_index]].imag + mask * key_value_combination[radius_index][channel_index]
-
-    # put noise or zeros
-    if len(heter_watermark_channel) > 0:
-        assert len(heter_watermark_channel) == len(heter_watermark_region_mask)
-        heter_watermark_region_mask = heter_watermark_region_mask.to(torch.float64)
-        w_type = 'noise'
-        
-        if w_type == 'noise':
-            w_content = fft(torch.randn(*shape, device = device))  # [N, c, h, w]
-        elif w_type == 'zeros':
-            w_content = fft(torch.zeros(*shape, device = device))  # [N, c, h, w]
-        else:
-            raise NotImplementedError
-        
-        for batch_index in range(shape[0]):
-            for channel_id, channel_mask in zip(heter_watermark_channel, heter_watermark_region_mask):
-                watermarked_latents_fft[batch_index, channel_id].real = \
-                    (1 - channel_mask) * watermarked_latents_fft[batch_index, channel_id].real + channel_mask * w_content[batch_index][channel_id].real
-                watermarked_latents_fft[batch_index, channel_id].imag = \
-                    (1 - channel_mask) * watermarked_latents_fft[batch_index, channel_id].imag + channel_mask * w_content[batch_index][channel_id].imag
-
-    return watermarked_latents_fft
-
-def get_distance(tensor1, tensor2, mask, p, mode, channel_min=False, channel = WATERMARK_CHANNEL):
-    if tensor1.shape != tensor2.shape:
-        raise ValueError(f'Shape mismatch during eval: {tensor1.shape} vs {tensor2.shape}')
-    if mode not in ['complex', 'real', 'imag']:
-        raise NotImplemented(f'Eval mode not implemented: {mode}')
-    
-    if not channel_min:
-        if p == 1:
-            # a faster implementation for l1 distance
-            if mode == 'complex':
-                return torch.mean(torch.abs(tensor1[0][channel] - tensor2[0][channel])[mask]).item()
-            if mode == 'real':
-                return torch.mean(torch.abs(tensor1[0][channel].real - tensor2[0][channel].real)[mask]).item()
-            if mode == 'imag':
-                return torch.mean(torch.abs(tensor1[0][channel].imag - tensor2[0][channel].imag)[mask]).item()
-        else:
-            if mode == 'complex':
-                return torch.norm(torch.abs(tensor1[0][channel][mask] - tensor2[0][channel][mask]), p = p).item() / torch.sum(mask)
-            if mode == 'real':
-                return torch.norm(torch.abs(tensor1[0][channel][mask].real - tensor2[0][channel][mask].real), p = p).item() / torch.sum(mask)
-            if mode == 'imag':
-                return torch.norm(torch.abs(tensor1[0][channel][mask].imag - tensor2[0][channel][mask].imag), p = p).item() / torch.sum(mask)
-    else:
-        # argmin TODO: normalize
-        if  len(RING_WATERMARK_CHANNEL) > 1 and len(HETER_WATERMARK_CHANNEL) > 0:
-            ring_channel_idx_list = [idx for idx, c_id in enumerate(WATERMARK_CHANNEL) if c_id in RING_WATERMARK_CHANNEL]
-            heter_channel_idx_list = [idx for idx, c_id in enumerate(WATERMARK_CHANNEL) if c_id in HETER_WATERMARK_CHANNEL]
-            if mode == 'complex':
-                diff = torch.abs(tensor1[0][channel] - tensor2[0][channel])  # [c, h, w]
-            elif mode == 'real':
-                diff = torch.abs(tensor1[0][channel].real - tensor2[0][channel].real)  # [c, h, w]
-            elif mode == 'imag':
-                diff = torch.abs(tensor1[0][channel].imag - tensor2[0][channel].imag)  # [c, h, w]
-            l1_list = []
-            num_items = []
-            for c_idx in range(len(mask)):
-                mask_c = torch.zeros_like(mask)
-                mask_c[c_idx] = mask[c_idx]
-                l1_list.append(torch.mean(diff[mask_c]).item())
-                num_items.append(torch.sum(mask_c).item())
-            total = 0
-            num = 0
-            for ring_channel_idx in ring_channel_idx_list:
-                total += l1_list[ring_channel_idx] * num_items[ring_channel_idx]
-                num += num_items[ring_channel_idx]
-            ring_channels_mean = total / num
-            return min(ring_channels_mean, min([l1_list[idx] for idx in heter_channel_idx_list]))
-        elif len(RING_WATERMARK_CHANNEL) == 1 and len(HETER_WATERMARK_CHANNEL) > 0:
-            if mode == 'complex':
-                diff = torch.abs(tensor1[0][channel] - tensor2[0][channel])  # [c, h, w]
-            elif mode == 'real':
-                diff = torch.abs(tensor1[0][channel].real - tensor2[0][channel].real)  # [c, h, w]
-            elif mode == 'imag':
-                diff = torch.abs(tensor1[0][channel].imag - tensor2[0][channel].imag)  # [c, h, w]
-            l1_list = []
-            for c_idx in range(len(mask)):
-                mask_c = torch.zeros_like(mask)
-                mask_c[c_idx] = mask[c_idx]
-                l1_list.append(torch.mean(diff[mask_c]).item())
-            return min(l1_list)
-        else:
-            raise NotImplementedError
-
-class QualityResultsCollector:
-    def __init__(self, metric_list):
-        self.result_dict = {}
-        for metric in metric_list:
-            self.result_dict[metric] = []
-
-    def collect(self, metric, value):
-        self.result_dict[metric].append(value)
-
-    def average(self, metric):
-        return np.average(np.array(self.result_dict[metric]))
-    
-    def count_results(self, metric):
-        return len(self.result_dict[metric])
-    
-    def get_list(self, metric):
-        return self.result_dict[metric]
-    
-    def np_func_eval(self, metric, np_func):
-        return np_func(np.array(self.result_dict[metric]))
-    
-    def clear_results(self, metric):
-        self.result_dict[metric] = []
-
-    def print_average(self):
-        print('Average Quality Metrics')
-        for key, value in self.result_dict.items():
-            print(f'{key}: {np.array(value).mean():.4f}')
-    
-    def return_average(self):
-        res = {}
-        for key, value in self.result_dict.items():
-            res[key] = np.array(value).mean()
-        return res
 
 def partition_list(lst, batch_size):
     return [lst[i:i+batch_size] for i in range(0, len(lst), batch_size)]
@@ -580,6 +277,15 @@ def calculate_patch_l2(noise1, noise2, k):
             l2_list.append(l2_val)
             patch_count += 1
     return l2_list
+
+
+def is_watermarked(l2_list, tau=2.3, m_match=12):
+    """
+    Decision rule of Algorithm 2: count the patches closer than tau and compare the count to m_match.
+    Returns (decision, number of matching patches).
+    """
+    matches = sum(1 for l2 in l2_list if l2 < tau)
+    return matches >= m_match, matches
 
 
 def create_embedding_pool(dataset, sentence_model, device, num_samples=500):
@@ -760,7 +466,6 @@ def plot_angle_analysis(tau_analysis, k, b, output_dir):
     return best_tau, best_threshold, best_accuracy
 
 
-
 def add_cat_to_image(watermarked_image, cat_image_path, output_path_before, output_path_after, save=False):
     # Open the cat image and ensure it has an alpha channel (RGBA)
     cat_image = Image.open(cat_image_path).convert("RGBA")
@@ -838,7 +543,7 @@ def generate_noise_from_reconstructed(recon_noise, k, b, seed, device, refinemen
     
     # Function to match the original hash calculation
     def calculate_hash(bits):
-        return hash(tuple(bits))
+        return deterministic_hash(tuple(bits))
     
     for patch_idx in range(k):
         # Calculate patch grid coordinates

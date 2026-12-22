@@ -29,7 +29,7 @@ if __name__ == '__main__':
     parser.add_argument('--pairs_per_bin', type=int, default=30, help='Number of embedding pairs to sample per angle bin')
     parser.add_argument('--wandb_project', type=str, default='noise-detection')
     parser.add_argument('--wandb_entity', type=str, default=None)
-    parser.add_argument('--model_id', default='stabilityai/stable-diffusion-2-1-base')
+    parser.add_argument('--model_id', default='sd2-community/stable-diffusion-2-1-base')
     parser.add_argument('--online', action='store_true', default=False)
     parser.add_argument('--save_each', action='store_true', default=False)
     parser.add_argument('--precompute_only', action='store_true', default=False, help='Only precompute embedding pool without running experiments')
@@ -88,7 +88,6 @@ if __name__ == '__main__':
     pipe = InversableStableDiffusionPipeline.from_pretrained(
         args.model_id,
         torch_dtype=torch.float16,
-        revision='fp16',
     ).to(device)
     
     cap_processor = Blip2Processor.from_pretrained('Salesforce/blip2-flan-t5-xl')

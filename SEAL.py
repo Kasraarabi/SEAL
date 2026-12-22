@@ -26,12 +26,13 @@ if __name__ == '__main__':
     parser.add_argument('--output_dir', type=str, default='outputs')
     parser.add_argument('--k_values', nargs='+', type=int, default=[1024])
     parser.add_argument('--b_values', nargs='+', type=int, default=[7])
-    parser.add_argument('--threshold', type=int, default=50)
+    parser.add_argument('--tau', type=float, default=2.3, help='patch distance threshold')
+    parser.add_argument('--m_match', type=int, default=12, help='matching patches needed to declare a watermark')
     parser.add_argument('--start', type=int, default=0)
     parser.add_argument('--end', type=int, default=1000)
     parser.add_argument('--wandb_project', type=str, default='noise-detection')
     parser.add_argument('--wandb_entity', type=str, default=None)
-    parser.add_argument('--model_id', default='stabilityai/stable-diffusion-2-1-base')
+    parser.add_argument('--model_id', default='sd2-community/stable-diffusion-2-1-base')
     parser.add_argument('--online', action='store_true', default=False)
     parser.add_argument('--save_each', action='store_true', default=False)
 
@@ -43,7 +44,6 @@ if __name__ == '__main__':
     pipe = InversableStableDiffusionPipeline.from_pretrained(
         args.model_id,
         torch_dtype=torch.float16,
-        revision='fp16',
     ).to(device)
     cap_processor = Blip2Processor.from_pretrained('Salesforce/blip2-flan-t5-xl')
     cap_model = Blip2ForConditionalGeneration.from_pretrained('Salesforce/blip2-flan-t5-xl', torch_dtype=torch.float16).to(device)
@@ -114,9 +114,19 @@ if __name__ == '__main__':
                 min_l2_wm.append(wm_l2)
                 min_l2_random.append(random_l2)
 
+                wm_detected, wm_matches = is_watermarked(wm_l2, args.tau, args.m_match)
+                random_detected, random_matches = is_watermarked(random_l2, args.tau, args.m_match)
+                tqdm.write(f'[{img_idx}] watermarked image: {wm_matches}/{k} matches, detected={wm_detected} | '
+                           f'unwatermarked image: {random_matches}/{k} matches, detected={random_detected}')
+                if args.save_each:
+                    org_img.save(os.path.join(args.output_dir, f'watermarked_k{k}_b{b}_{img_idx}.png'))
+
             # Store the results for this combination in the dictionary
             combo_key = f"{k}_{b}"
             all_min_l2[combo_key] = {"watermarked": np.array(min_l2_wm), "random": np.array(min_l2_random)}
+            tpr = np.mean([is_watermarked(l2, args.tau, args.m_match)[0] for l2 in min_l2_wm])
+            fpr = np.mean([is_watermarked(l2, args.tau, args.m_match)[0] for l2 in min_l2_random])
+            print(f'k={k}, b={b}, tau={args.tau}, m_match={args.m_match}: TPR={tpr:.3f}, FPR={fpr:.3f}')
     
     
     wandb.finish()

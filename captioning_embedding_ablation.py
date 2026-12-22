@@ -69,7 +69,7 @@ if __name__ == '__main__':
     parser.add_argument('--end', type=int, default=1000)
     parser.add_argument('--wandb_project', type=str, default='noise-detection')
     parser.add_argument('--wandb_entity', type=str, default=None)
-    parser.add_argument('--model_id', default='stabilityai/stable-diffusion-2-1-base')
+    parser.add_argument('--model_id', default='sd2-community/stable-diffusion-2-1-base')
     parser.add_argument('--online', action='store_true', default=False)
     parser.add_argument('--save_each', action='store_true', default=False)
     args = parser.parse_args()
@@ -79,7 +79,7 @@ if __name__ == '__main__':
 
     # Load Stable Diffusion pipeline
     pipe = InversableStableDiffusionPipeline.from_pretrained(
-        args.model_id, torch_dtype=torch.float16, revision='fp16'
+        args.model_id, torch_dtype=torch.float16
     ).to(device)
 
     # Load all necessary models

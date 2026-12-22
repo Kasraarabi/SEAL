@@ -35,7 +35,6 @@ def main(args):
     pipe = InversableStableDiffusionPipeline.from_pretrained(
         args.model_id,
         torch_dtype=torch.float16,
-        revision='fp16',
     ).to(device)
     cap_processor = Blip2Processor.from_pretrained('Salesforce/blip2-flan-t5-xl')
     cap_model = Blip2ForConditionalGeneration.from_pretrained(
@@ -135,7 +134,7 @@ if __name__ == '__main__':
     parser.add_argument('--output_dir', type=str, default='outputs', help='Directory to save generated images')
     parser.add_argument('--start', type=int, default=0, help='Start index of dataset')
     parser.add_argument('--end', type=int, default=100, help='End index of dataset')
-    parser.add_argument('--model_id', type=str, default='stabilityai/stable-diffusion-2-1-base', help='Stable Diffusion model ID')
+    parser.add_argument('--model_id', type=str, default='sd2-community/stable-diffusion-2-1-base', help='Stable Diffusion model ID')
     parser.add_argument('--k_values', nargs='+', type=int, default=[1024])
     parser.add_argument('--b_values', nargs='+', type=int, default=[7])
 

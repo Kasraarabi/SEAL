@@ -1,3 +1,4 @@
+import argparse
 import numpy as np
 from scipy.stats import mannwhitneyu
 from skimage import measure, filters
@@ -113,11 +114,12 @@ def plot_roc_curves(metrics_data, save_path='roc_curves.png'):
 
 def main():
     # Load datasets
-    with_cat = None
-    without_cat = None
-
-    if with_cat is None or without_cat is None:
-        raise ValueError("Please collect the data from the cat_attack_patch_search.py first and fill with_cat and without_cat with the data.")
+    parser = argparse.ArgumentParser(description='Spatial test on the patch maps saved by cat_attack_patch_search.py')
+    parser.add_argument('--with_cat', default='outputs/with_cat_1024_7.npz')
+    parser.add_argument('--without_cat', default='outputs/without_cat_1024_7.npz')
+    args = parser.parse_args()
+    with_cat = np.load(args.with_cat)
+    without_cat = np.load(args.without_cat)
     
     with_cat_stats = []
     without_cat_stats = []
@@ -161,6 +163,12 @@ def main():
             print(f"\nMetric: {metric}")
             print(f"ROC-AUC Score: {roc_auc:.3f}")
     
+    # Statistic reported in the paper: number of clusters above the 80th percentile.
+    # A local edit gives fewer, larger clusters, so the negated count is the tampering score.
+    y_true, n_clusters = metrics_data['cluster_19']
+    fpr, tpr, _ = roc_curve(y_true, -n_clusters)
+    print(f"\nNumber of clusters at the 80th percentile, ROC-AUC: {auc(fpr, tpr):.3f}")
+
     # Plot ROC curves
     plot_roc_curves(metrics_data)
     print("\nROC curves have been saved as 'roc_curves.png'")

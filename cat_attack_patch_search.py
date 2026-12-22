@@ -26,12 +26,12 @@ if __name__ == '__main__':
     parser.add_argument('--output_dir', type=str, default='outputs')
     parser.add_argument('--k_values', nargs='+', type=int, default=[1024])
     parser.add_argument('--b_values', nargs='+', type=int, default=[7])
-    parser.add_argument('--threshold', type=int, default=50)
+    parser.add_argument('--object_image', type=str, default='cat.png', help='object to paste, ideally a PNG with a transparent background')
     parser.add_argument('--start', type=int, default=0)
     parser.add_argument('--end', type=int, default=1000)
     parser.add_argument('--wandb_project', type=str, default='noise-detection')
     parser.add_argument('--wandb_entity', type=str, default=None)
-    parser.add_argument('--model_id', default='stabilityai/stable-diffusion-2-1-base')
+    parser.add_argument('--model_id', default='sd2-community/stable-diffusion-2-1-base')
     parser.add_argument('--online', action='store_true', default=False)
     parser.add_argument('--save_each', action='store_true', default=False)
 
@@ -43,7 +43,6 @@ if __name__ == '__main__':
     pipe = InversableStableDiffusionPipeline.from_pretrained(
         args.model_id,
         torch_dtype=torch.float16,
-        revision='fp16',
     ).to(device)
     cap_processor = Blip2Processor.from_pretrained('Salesforce/blip2-flan-t5-xl')
     cap_model = Blip2ForConditionalGeneration.from_pretrained('Salesforce/blip2-flan-t5-xl', torch_dtype=torch.float16).to(device)
@@ -74,7 +73,7 @@ if __name__ == '__main__':
                 random_image = pipe(random_prompt).images[0]
 
                 # Add cat and invert
-                cat_image, pos, size = add_cat_to_image(image.copy(), 'cat.png', '', '', save=False)
+                cat_image, pos, size = add_cat_to_image(image.copy(), args.object_image, '', '', save=False)
                 cat_tensor = transform_img(cat_image).unsqueeze(0).to(device)
                 cat_tensor = cat_tensor.to(dtype=pipe.vae.dtype)
                 cat_latents = pipe.get_image_latents(cat_tensor, sample=False)
@@ -122,5 +121,13 @@ if __name__ == '__main__':
                 cat_l2 = calculate_patch_l2(cat_noise, recon_noise, k)
                 without_cat_l2 = calculate_patch_l2(org_noise, recon_noise_org, k)
                 random_l2 = calculate_patch_l2(random_noise, recon_noise_random, k)
+                cat_dict[str(img_idx)] = np.array(cat_l2)
+                without_cat_dict[str(img_idx)] = np.array(without_cat_l2)
+                random_dict[str(img_idx)] = np.array(random_l2)
+
+            # Patch maps read by spatial_test.py
+            np.savez(os.path.join(args.output_dir, f'with_cat_{k}_{b}.npz'), **cat_dict)
+            np.savez(os.path.join(args.output_dir, f'without_cat_{k}_{b}.npz'), **without_cat_dict)
+            np.savez(os.path.join(args.output_dir, f'random_{k}_{b}.npz'), **random_dict)
 
     wandb.finish()

@@ -1,3 +1,4 @@
+import random
 from PIL import Image
 import torch
 from transformers import Blip2Processor, Blip2ForConditionalGeneration
@@ -106,14 +107,14 @@ if __name__ == '__main__':
     parser.add_argument('--output_dir', type=str, default='outputs')
     parser.add_argument('--k_values', nargs='+', type=int, default=[1024])
     parser.add_argument('--b_values', nargs='+', type=int, default=[7])
-    parser.add_argument('--model_id', type=str, default='stabilityai/stable-diffusion-2-1-base')
+    parser.add_argument('--model_id', type=str, default='sd2-community/stable-diffusion-2-1-base')
     args = parser.parse_args()
     
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     
     # Load models
     diffusion_pipeline = InversableStableDiffusionPipeline.from_pretrained(
-        args.model_id, torch_dtype=torch.float16, revision='fp16'
+        args.model_id, torch_dtype=torch.float16
     ).to(device)
     caption_processor = Blip2Processor.from_pretrained('Salesforce/blip2-flan-t5-xl')
     caption_model = Blip2ForConditionalGeneration.from_pretrained(
